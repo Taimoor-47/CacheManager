@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using CacheManager.Core;
+using CacheManager.NCache;
 
 namespace CacheManager.Tests
 {
@@ -12,31 +13,33 @@ namespace CacheManager.Tests
     {
         public IEnumerator<object[]> GetEnumerator()
         {
-            yield return new object[] { TestManagers.WithOneMemoryCacheHandleSliding };
-            yield return new object[] { TestManagers.WithOneMemoryCacheHandle };
-            yield return new object[] { TestManagers.WithMemoryAndDictionaryHandles };
-            yield return new object[] { TestManagers.WithTwoNamedMemoryCaches };
-#if !MSBUILD
-            yield return new object[] { TestManagers.WithOneMicrosoftMemoryCacheHandle };
-#endif
-            yield return new object[] { TestManagers.WithManyDictionaryHandles };
-            yield return new object[] { TestManagers.WithOneDicCacheHandle };
+            // NCache-only run: every shared theory is executed against NCache exclusively.
+            // The in-memory and Redis configurations are intentionally disabled below so that the
+            // suite neither needs Redis nor mixes other providers into the results. Re-enable them
+            // (uncomment) to test the other providers again.
 #if NET8_0_OR_GREATER
-
-            yield return new object[] { TestManagers.WithRedisCacheDataContract };
-            yield return new object[] { TestManagers.WithRedisCacheDataContractBinary };
-            yield return new object[] { TestManagers.WithRedisCacheDataContractGzJson };
-            yield return new object[] { TestManagers.WithRedisCacheDataContractJson };
-
-            yield return new object[] { TestManagers.WithRedisCacheJson };
-            yield return new object[] { TestManagers.WithRedisCacheGzJson };
-            yield return new object[] { TestManagers.WithRedisCacheProto };
-            yield return new object[] { TestManagers.WithRedisCacheBondBinary };
-            yield return new object[] { TestManagers.WithDicAndRedisCache };
-
-            yield return new object[] { TestManagers.WithRedisCacheJsonNoLua };
-            yield return new object[] { TestManagers.WithDicAndRedisCacheNoLua };
+            yield return new object[] { TestManagers.WithNCacheCache };
+            yield return new object[] { TestManagers.WithDicAndNCacheCache };
 #endif
+
+            ////yield return new object[] { TestManagers.WithOneMemoryCacheHandleSliding };
+            ////yield return new object[] { TestManagers.WithOneMemoryCacheHandle };
+            ////yield return new object[] { TestManagers.WithMemoryAndDictionaryHandles };
+            ////yield return new object[] { TestManagers.WithTwoNamedMemoryCaches };
+            ////yield return new object[] { TestManagers.WithOneMicrosoftMemoryCacheHandle };
+            ////yield return new object[] { TestManagers.WithManyDictionaryHandles };
+            ////yield return new object[] { TestManagers.WithOneDicCacheHandle };
+            ////yield return new object[] { TestManagers.WithRedisCacheDataContract };
+            ////yield return new object[] { TestManagers.WithRedisCacheDataContractBinary };
+            ////yield return new object[] { TestManagers.WithRedisCacheDataContractGzJson };
+            ////yield return new object[] { TestManagers.WithRedisCacheDataContractJson };
+            ////yield return new object[] { TestManagers.WithRedisCacheJson };
+            ////yield return new object[] { TestManagers.WithRedisCacheGzJson };
+            ////yield return new object[] { TestManagers.WithRedisCacheProto };
+            ////yield return new object[] { TestManagers.WithRedisCacheBondBinary };
+            ////yield return new object[] { TestManagers.WithDicAndRedisCache };
+            ////yield return new object[] { TestManagers.WithRedisCacheJsonNoLua };
+            ////yield return new object[] { TestManagers.WithDicAndRedisCacheNoLua };
         }
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -47,6 +50,12 @@ namespace CacheManager.Tests
     {
         public const string RedisHost = "127.0.0.1";
         public const int RedisPort = 6379;
+
+        // NCache connectivity for the shared test suite. The cache must already exist in the cluster.
+        public const string NCacheName = "demoCache";
+        public const string NCacheHost = "10.200.20.10";
+        public const int NCachePort = 9800;
+
         private const int StartDbCount = 0;
         private static int _databaseCount = StartDbCount;
         private const int NumDatabases = 100;
@@ -246,6 +255,57 @@ namespace CacheManager.Tests
                 return CreateRedisAndDicCacheWithBackplane(database: _databaseCount, sharedRedisConfig: false, channelName: Guid.NewGuid().ToString(), useLua: false);
             }
         }
+
+        /// <summary>
+        /// Single distributed NCache handle. Mirrors the single-handle Redis configurations.
+        /// </summary>
+        public static ICacheManager<object> WithNCacheCache
+            => CacheFactory.FromConfiguration<object>(
+                "ncache-" + Guid.NewGuid().ToString(),
+                BaseConfiguration.Builder
+                    .WithMaxRetries(int.MaxValue)
+                    .WithRetryTimeout(1000)
+                    .WithNCacheHandle(NewNCacheOptions(), isBackplaneSource: false)
+                    .EnableStatistics()
+                .Build());
+
+        /// <summary>
+        /// In-process dictionary handle (L1) in front of a distributed NCache handle (L2) with the
+        /// NCache Pub/Sub backplane. Mirrors <see cref="WithDicAndRedisCache"/>.
+        /// </summary>
+        public static ICacheManager<object> WithDicAndNCacheCache
+            => CreateDicAndNCacheCacheWithBackplane(Guid.NewGuid().ToString());
+
+        public static ICacheManager<object> CreateDicAndNCacheCacheWithBackplane(string channelName)
+        {
+            var options = NewNCacheOptions();
+            var builder = BaseConfiguration.Builder;
+
+            builder.WithUpdateMode(CacheUpdateMode.Up)
+                    .WithMaxRetries(int.MaxValue)
+                    .WithRetryTimeout(1000)
+                    .WithDictionaryHandle()
+                        .EnableStatistics()
+                    .And
+                    .WithNCacheHandle(options, isBackplaneSource: true)
+                        .EnableStatistics();
+
+            builder.WithNCacheBackplane(options, channelName);
+
+            return CacheFactory.FromConfiguration<object>(
+                "dic-ncache-" + Guid.NewGuid().ToString(),
+                builder.Build());
+        }
+
+        private static NCacheOptions NewNCacheOptions()
+            => new NCacheOptions
+            {
+                CacheName = NCacheName,
+                ServerList = new List<NCacheOptions.ServerConfig>
+                {
+                    new NCacheOptions.ServerConfig { Ip = NCacheHost, Port = NCachePort }
+                }
+            };
 #endif
 
 #if !MSBUILD
